@@ -40,7 +40,7 @@ Deno.serve(async (request: Request) => {
             continue;
           }
           const welcome = ["newsletter_welcome", "newsletter_voucher", "newsletter_test"].includes(message.payload.event_type);
-          const academy = ["academy_notification", "academy_broadcast", "academy_invitation"].includes(message.payload.event_type);
+          const academy = ["academy_notification", "academy_broadcast", "academy_invitation", "academy_booking"].includes(message.payload.event_type);
           const key = (welcome && env("NEWSLETTER_RESEND_API_KEY")) || env("RESEND_API_KEY");
           const sender = academy ? "TLB Academy <Academy@thelittlebakerkitchen.com>" : (welcome && env("NEWSLETTER_FROM")) || env("EMAIL_FROM");
           if (!key || !sender) throw new HttpError(503, "Email delivery is waiting for RESEND_API_KEY and EMAIL_FROM configuration.");

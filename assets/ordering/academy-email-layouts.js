@@ -10,6 +10,7 @@ export function academyEmailUrl(value){
  try{const raw=String(value||'');if(/[\s<>\\]/.test(raw))return '';const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password?u.href:'';}catch{return '';}
 }
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+export {esc as escapeAcademyEmailText};
 const lines=v=>esc(v).replace(/\r?\n/g,'<br>');
 export function renderAcademyLayout(p,{url,unsub,token}){
  const c=p.email_content||{},layout=academyEmailLayouts.find(t=>t.id===c.layout)?.id||'invitation';

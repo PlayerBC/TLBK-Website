@@ -322,8 +322,13 @@ async function route(){
   await ready;const {data}=await auth.getSession();if(current!==generation)return;
   const actor=data.session?.user;if(user?.id!==actor?.id){clearRecentRecipe(user?.id);clearConversationMemory(user?.id);galleryMemory=null;studentDrafts.clear();}user=actor;if(!user)return gate();
   const overviewViews=['dashboard','classes','announcements','upcoming','preferences'];
+  if(!isAdmin && view==='preferences'){
+   const client=await import('./academy-booking-client.js?v=group-guardians-1');
+   if(current!==generation)return;
+   await client.academyBookingApi('claim_newsletter').catch(()=>{});
+  }
   dashboard=await api(!isAdmin&&overviewViews.includes(view)?'dashboard':'navigation');if(current!==generation)return;
-  if(isAdmin){const {mountAcademyAdmin}=await import('./academy-portal-admin.js?v=academy-recipe-management-1');if(current!==generation)return;return await mountAcademyAdmin({api,root,user,dashboard,shell,notice,heading,empty,field,area,select,check,options,link,button,esc,date,photo,hydrate,dialog,formSubmit,uploadPhotos,productImageAccept,showThread,announcementView,upcomingView,registerCleanup,registerBeforeLeave,inspectPhotos});}
+  if(isAdmin){const {mountAcademyAdmin}=await import('./academy-portal-admin.js?v=group-guardians-1');if(current!==generation)return;return await mountAcademyAdmin({isCurrent:()=>current===generation&&user?.id===actor.id,api,root,user,dashboard,shell,notice,heading,empty,field,area,select,check,options,link,button,esc,date,photo,hydrate,dialog,formSubmit,uploadPhotos,productImageAccept,showThread,announcementView,upcomingView,registerCleanup,registerBeforeLeave,inspectPhotos});}
   if(view==='class')return await showClass(id);if(view==='recipe')return await showRecipe(id,recipeId);if(['share','ask','contact'].includes(view))return await showCompose(id,view,recipeId);if(view==='gallery')return await showGallery(id);if(view==='messages')return await showThreads();if(view==='thread')return await showThread(id);if(view==='preferences')return await preferences();
   if(view==='classes'){shell(`${heading('My classes','Your recipes, notes, and a little guidance along the way.')}${classSearchMarkup(dashboard.classes)}${classCards(dashboard.classes)}`,'classes');bindClassSearch(root);}
   else if(view==='upcoming')shell(`${heading('Coming up in the Academy')}${upcomingCards(dashboard.upcoming)}`,'upcoming');

@@ -2,10 +2,11 @@ import {readFile,writeFile,readdir} from 'node:fs/promises';
 import {resolve,join,relative,dirname,sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const root=resolve(import.meta.dirname,'..');
-const template=(await readFile(join(root,'assets/partials/site-header.html'),'utf8')).trim();
+const template=(await readFile(join(root,'assets/partials/site-header.html'),'utf8')).trim().replace(/\r\n/g,'\n');
 const start='<!-- tlb-site-header:start -->',end='<!-- tlb-site-header:end -->';
 const assetStart='<!-- tlb-site-header-assets:start -->',assetEnd='<!-- tlb-site-header-assets:end -->';
 export function renderSiteHeader(html,filename){
+ if(html.includes('<!-- tlb-site-header:standalone -->'))return html;
  const prefix=relative(dirname(filename),'.').split(sep).join('/'),base=prefix?prefix+'/':'';
  const eol=html.includes('\r\n')?'\r\n':'\n';
  const nav=[start,template.replaceAll('__ROOT__',base),end].join('\n').replaceAll('\n',eol);

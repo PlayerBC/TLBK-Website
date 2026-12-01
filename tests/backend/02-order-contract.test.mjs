@@ -336,6 +336,10 @@ export default async function ({ db, check, state }) {
     await assert.rejects(h.as(null, () => db.query("select public.shop_service('authorize_upload', '{}'::jsonb)")), /permission denied|service/i);
     await assert.rejects(api('admin_bootstrap', {}, ids.customer), /authorized|staff|access/i);
     await assert.rejects(api('save_settings', { settings: initial.settings }, ids.staff), /owner|access/i);
+    for (const actor of [null, ids.customer, ids.staff]) {
+      await assert.rejects(api('save_staff', { email: 'customer@example.test', role: 'owner' }, actor), /owner|staff|access|required/i);
+    }
+    assert.equal(await h.scalar('select tlb.role_for($1)', [ids.customer]), null);
     await assert.rejects(api('save_staff', { email: 'owner@example.test', role: 'none' }, ids.owner), /final|last|owner/i);
   })();
 

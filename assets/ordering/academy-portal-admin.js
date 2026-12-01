@@ -22,12 +22,13 @@ export async function mountAcademyAdmin(ui){
    ['Workspace',[['overview','Overview']]],
    ['People',[['accounts','Accounts / Students'],['instructors','Instructors']]],
    ['Teaching',[['classes','Classes'],['recipes','Student Recipes']]],
+   ['Class bookings',[['bookings','Bookings & payments'],['class-analytics','Class analytics']]],
    ['Student work',[['inbox','Instructor Inbox'],['submissions','Student Submissions'],['moderation','Gallery Moderation'],['gallery','Student Gallery']]],
    ['Communications',[['announcements','Announcements'],['upcoming','Upcoming Classes'],['email','Email'],['newsletter','Newsletter']]],
    ['Operations',[['analytics','Analytics'],['backup','Backup'],['settings','Academy appearance']]],
   ],
  }:{primary:['inbox','classes','submissions','moderation'],groups:[['Teaching',[['inbox','Instructor Inbox'],['classes','My Classes'],['submissions','Student Submissions'],['moderation','Gallery Moderation']]]]};
- const draw=body=>shell(`${heading('TLB Academy',boot.owner?'Academy administration':'Your instructor workspace')}<section class="ap-admin-content">${body}</section>`,view,{navigation});
+ const draw=body=>shell(`${heading('TLB Academy',boot.owner?'Academy administration':'Your instructor workspace')}<section class="ap-admin-content">${body}</section>`,view==='booking'?'bookings':view,{navigation});
  const rows=(heads,rows)=>`<div class="ap-table-wrap"><table class="ap-table"><thead><tr>${heads.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
  const form=(body,submit='Save changes')=>`<form class="ap-form">${body}<button type="submit" class="ap-button">${submit}</button></form>`;
  const lines=s=>String(s||'').split('\n').map(v=>v.trim()).filter(Boolean);
@@ -54,6 +55,11 @@ export async function mountAcademyAdmin(ui){
  }
  const photoInput=()=>`<label>Photo (optional)<input name="photo" type="file" accept="${productImageAccept}"></label>`;
  if(view==='thread')return ui.showThread(id,navigation);
+ if(boot.owner&&['bookings','booking','class-analytics'].includes(view)){
+  const {mountClassBookings}=await import('./academy-bookings.js?v=group-guardians-1');
+  if(ui.isCurrent())return mountClassBookings(ui,{view,id,draw,refresh});
+  return;
+ }
  if(view==='overview'){
  const attention=await api('admin_attention');
  draw(`<div class="ap-grid two ap-attention"><a class="ap-attention-card" href="#inbox"><span>Conversations needing a reply</span><strong>${attention.needs_reply}</strong><span>Open Instructor Inbox →</span></a><a class="ap-attention-card" href="#moderation"><span>Gallery posts awaiting review</span><strong>${attention.pending_gallery}</strong><span>Review student work →</span></a></div><div class="ap-metrics">${Object.entries(boot.metrics).filter(([,v])=>v!==null).map(([k,v])=>`<div class="ap-metric"><span class="ap-small ap-muted">${esc(k.replaceAll('_',' '))}</span><strong>${v}</strong></div>`).join('')}</div>${heading('Your teaching kitchen')}<p>Manage evergreen class curricula, support students, and review their creations.</p><div class="ap-actions">${link('Open Instructor Inbox','#inbox')}${link('Review student work','#moderation',true)}</div>`);return;

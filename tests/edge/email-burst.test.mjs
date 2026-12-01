@@ -12,6 +12,9 @@ test('Academy notifications, replies, news and invitations use the Academy sende
   {event_type:'academy_broadcast',title:'Academy news',marketing:true,unsubscribe_token:'a'.repeat(64),address:'Test postal address'},
   {event_type:'academy_broadcast',title:'Class update',marketing:false},
   {event_type:'academy_invitation',title:'Welcome to TLB Academy'},
+  ...['request','secured','payment'].map(booking_event=>({event_type:'academy_booking',booking_event,title:'Sample class booking',
+    students:['Sample student'],dates:['2027-02-03'],stage:'deposit',payment_stage:'deposit',received_on:'2026-11-30',
+    reference:'AC-TEST',class_name:'Baking class',amount_cents:400000,due_now:400000,balance_cents:400000})),
   {event_type:'recipe_access_invitation',email:'test@example.test',permission:'kitchen'},
   {event_type:'newsletter_test',unsubscribe_token:'a'.repeat(64),settings:{site_url:'https://example.test',shop_name:'Test'}}
  ];
@@ -31,8 +34,9 @@ test('Academy notifications, replies, news and invitations use the Academy sende
    sends.push(body);return Response.json({id:'provider-'+index});
   };
   for(let attempt=0;attempt<2;attempt++){const response=await invoke();assert.equal(response.status,200);assert.equal((await response.json()).accepted,1);}
-  assert.equal(sends[0].from,index<5?academyFrom:env.EMAIL_FROM);
-  if(index<5)assert.equal(sends[0].subject,'TLB Academy update');
+  const isAcademy=payload.event_type.startsWith('academy_');
+  assert.equal(sends[0].from,isAcademy?academyFrom:env.EMAIL_FROM);
+  if(isAcademy)assert.equal(sends[0].subject,'TLB Academy update');
   if(payload.marketing)assert.ok(sends[0].headers['List-Unsubscribe']);
   assert.deepEqual(sends[1],sends[0]);assert.ok(!actions.includes('email_failed'));
  }

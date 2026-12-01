@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {makeHarness} from './helpers.mjs';
+import {renderAcademyBookingEmail} from '../../assets/ordering/academy-booking-email.js';
+
+export default async function({db,check}) {
+  const h=await makeHarness(db), {owner,staff,customer,unverified}=h.ids;
+  const scalar=h.scalar;
+  const call=(actor,action,p={})=>h.as(actor,()=>scalar('select public.academy_booking_api($1,$2::jsonb)',[action,JSON.stringify(p)]));
+  const write=(action,p={})=>call(owner,action,{request_id:randomUUID(),...p});
+  const service=(action,p)=>h.as(null,()=>scalar('select public.academy_booking_proof($1,$2::jsonb)',[action,JSON.stringify(p)]),'service_role');
+  const batch=(title,dates,fee=800000,deposit=400000)=>write('create_batch',{title,dates,fee_cents:fee,deposit_cents:deposit,capacity:2});
+  const today=await h.day(0), classYear=Number(today.slice(0,4))+1;
+  const d1=classYear+'-02-03', d2=classYear+'-02-04', d3=classYear+'-02-05', nextDay=classYear+'-03-02';
+  const steps={received_on:today,method:'GCash'};
+  const children=[{name:'Sample A',age:9,allergies:'Test allergy'},{name:'Sample B',age:12,allergies:'None known'}];
+  const family={parent_name:'Sample Parent',contacts:{messenger:'Sample contact'},email:'parent@example.test',children,plan:'deposit'};
+  const messages=async id=>(await db.query("select * from tlb.outbox where payload->>'booking_id'=$1 order by created_at,id",[id])).rows;
+  const detail=id=>call(owner,'detail',{id});
+  const update=async(action,b,p={})=>{await write(action,{id:b.id,revision:b.revision,...p});return detail(b.id);};
+  const accounting=async(start,end)=>h.api('accounting_report',{report_version:2,start,end},owner);
+  let first,second,cheap,b,other,access;
+  await check('only the owner has booking, roster, finance and receipt authority',async()=>{
+    for(const actor of [null,customer,staff])for(const action of ['roster','batches','analytics','detail','create_batch','reserve','record','approve','transfer','cancel']){
+      await assert.rejects(call(actor,action),/owner|staff|sign in|access/i);
+    }
+    await assert.rejects(h.as(null,()=>scalar("select public.academy_booking_proof('submit','{}')")),/permission/i);
+    assert.equal(await scalar("select bool_and(relrowsecurity) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='tlb' and relname in ('academy_batches','academy_bookings','academy_booking_payments','academy_booking_proofs','academy_booking_requests')"),true);
+  })();
+  await check('siblings immediately reserve both seats for every date with one group payment link',async()=>{
+    first=await batch('Three-day class',[d3,d1,d2,d1]); second=await batch('Later batch',[nextDay]); cheap=await batch('Short class',[nextDay],300000,100000);
+    const p={...family,batch_id:first.id,request_id:randomUUID()};
+    const saved=await write('reserve',p);
+    assert.deepEqual(await write('reserve',p),saved);
+    b=await detail(saved.id); access={id:b.id,token:b.token};
+    assert.deepEqual(b.dates,[d1,d2,d3]);assert.equal(b.total_cents,1600000);assert.equal(b.due_now,800000);
+    assert.equal(b.status,'Awaiting payment');assert.equal(b.balance_cents,1600000);
+    const rows=await call(owner,'analytics',{start:d1,end:d1});assert.equal(rows[0].reserved,2);assert.equal(rows[0].net_cents,0);
+    assert.equal((await call(owner,'roster',{batch_id:first.id}))[0].students[0].allergies,'Test allergy');
+    const guest=await call(null,'family',access);assert.deepEqual(guest.children,[{name:'Sample A'},{name:'Sample B'}]);
+    for(const k of ['email','contacts','parent_name','token','payments','proofs'])assert.equal(k in guest,false);
+    await assert.rejects(call(null,'family',{...access,token:'wrong'}),/invalid/i);
+  })();
+  await check('unpaid families receive one payment request, entirely independent of newsletter membership',async()=>{
+    const emails=await messages(b.id);assert.equal(emails.length,1);const row=emails[0];
+    assert.equal(row.to_email,family.email);assert.equal(row.payload.booking_event,'request');
+    const email=renderAcademyBookingEmail(row.payload);assert.match(email.text,/secure your class slots/);
+    assert.doesNotMatch(row.subject,/confirmed/i);assert.match(email.text,/8,000.00/);assert.match(email.text,/Sample A, Sample B/);
+    assert.match(email.html,/View payment details/);assert.match(email.text,/academy\/payment\/#booking=/);
+    assert.doesNotMatch(JSON.stringify(row.payload),/Test allergy|Sample contact/);assert.equal(email.headers,undefined);
+    const leased=(await h.service('claim_emails',{limit:10})).find(x=>x.id===row.id);assert.ok(leased);
+    const prepared=await h.service('prepare_email',{id:row.id,lease_token:leased.lease_token});
+    assert.equal(prepared.to_email,family.email);
+    await h.service('email_sent',{id:row.id,lease_token:leased.lease_token,provider_id:'test-only'});
+  })();
+  await check('capacity overrides reflect the actual occupied seats and optional email is supported',async()=>{
+    const p={...family,batch_id:first.id,email:'',children:children.slice(0,1),request_id:randomUUID()};
+    await assert.rejects(write('reserve',p),/CAPACITY_CONFIRM\|2\|1\|2/);
+    await assert.rejects(write('reserve',{...p,confirmed_reserved:1}),/CAPACITY_CONFIRM/);
+    other=await detail((await write('reserve',{...p,confirmed_reserved:2})).id);
+    assert.equal((await write('reserve',p)).id,other.id);
+    assert.equal((await messages(other.id)).length,0);
+    other=await update('cancel',other);assert.equal(other.status,'Cancelled');
+    assert.equal((await call(owner,'analytics',{batch_id:first.id}))[0].reserved,2);
+  })();
+  await check('uploading proof leaves income at zero and sends no slot confirmation before approval',async()=>{
+    const proof={...access,revision:b.revision,path:b.id+'/'+randomUUID()+'.png',reference:'sample-ref'};
+    await service('authorize',proof);
+    await assert.rejects(service('submit',proof),/unavailable/);
+    await db.query("insert into storage.objects(bucket_id,name) values('academy-payment-proofs',$1)",[proof.path]);
+    let publicBooking=await service('submit',proof);
+    assert.equal(publicBooking.status,'Proof under review');assert.equal(publicBooking.paid_cents,0);
+    assert.equal((await messages(b.id)).length,1);
+    await assert.rejects(service('submit',proof),/changed/);
+    b=await detail(b.id);assert.equal(b.proofs[0].reference,'sample-ref');
+    assert.equal(await h.as(staff,()=>scalar('select public.academy_booking_proof_readable($1)',[proof.path])),false);
+    assert.equal(await h.as(owner,()=>scalar('select public.academy_booking_proof_readable($1)',[proof.path])),true);
+    await assert.rejects(write('record',{...steps,id:b.id,revision:b.revision}),/Review the submitted/);
+    b=await update('decline',b,{proof_id:b.proofs[0].id});
+    assert.equal(b.proof_declined,true);assert.equal(b.paid_cents,0);
+    const path=b.id+'/'+randomUUID()+'.png';await db.query("insert into storage.objects(bucket_id,name) values('academy-payment-proofs',$1)",[path]);
+    await service('submit',{...access,path,revision:b.revision});b=await detail(b.id);
+  })();
+  await check('approving the deposit confirms both slots once and the remaining balance gets its own receipt',async()=>{
+    const p={request_id:randomUUID(),id:b.id,revision:b.revision,proof_id:b.proofs.find(p=>p.status==='pending').id,...steps};
+    await write('approve',p);await write('approve',p);await assert.rejects(write('approve',{...p,request_id:randomUUID()}),/changed/);
+    b=await detail(b.id);assert.equal(b.paid_cents,800000);assert.equal(b.balance_cents,800000);assert.equal(b.stage,'balance');
+    let rows=await messages(b.id);let secured=rows.filter(e=>e.payload.booking_event==='secured');
+    assert.equal(secured.length,1);assert.match(renderAcademyBookingEmail(secured[0].payload).text,/slots are confirmed/);
+    assert.match(renderAcademyBookingEmail(secured[0].payload).text,/Remaining balance: ₱8,000.00/);
+    const report=await accounting(d1,d1);assert.equal(report.entries.filter(e=>e.source==='Academy').length,1);
+    assert.equal((await accounting(today,today)).entries.filter(e=>e.source==='Academy').length,0);
+    b=await update('record',b,steps);assert.equal(b.status,'Paid in full');assert.equal(b.balance_cents,0);
+    rows=await messages(b.id);assert.equal(rows.filter(e=>e.payload.booking_event==='secured').length,1);
+    const balance=rows.find(e=>e.payload.booking_event==='payment');assert.match(renderAcademyBookingEmail(balance.payload).text,/Remaining balance: ₱0.00/);
+    const metrics=(await call(owner,'analytics',{batch_id:first.id}))[0];
+    assert.equal(metrics.deposits_cents,800000);assert.equal(metrics.balances_cents,800000);assert.equal(metrics.net_cents,1600000);
+  })();
+  await check('transfers preserve the original receipt dates and move recognized income exactly once',async()=>{
+    const original=b.payments.map(p=>[p.id,p.received_on]);
+    b=await update('transfer',b,{batch_id:second.id});assert.deepEqual(b.payments.map(p=>[p.id,p.received_on]),original);
+    assert.equal((await accounting(d1,d1)).entries.filter(e=>e.source==='Academy').length,0);
+    assert.equal((await accounting(nextDay,nextDay)).entries.filter(e=>e.source==='Academy').reduce((s,r)=>s+r.amount_cents,0),1600000);
+    assert.equal((await call(null,'family',access)).title,'Later batch');
+    await assert.rejects(update('transfer',b,{batch_id:cheap.id}),/excess payment/);
+    b=await update('transfer',b,{batch_id:cheap.id,refunded_cents:1000000,...steps});
+    assert.equal(b.paid_cents,600000);assert.equal(b.balance_cents,0);
+    assert.equal((await messages(b.id)).filter(e=>e.payload.booking_event==='refund').length,1);
+  })();
+  await check('recorded refund releases every seat and nets both financial reports to zero',async()=>{
+    await assert.rejects(update('cancel',b),/money returned/);
+    b=await update('cancel',b,{refunded_cents:600000,...steps});assert.equal(b.status,'Refunded');
+    assert.equal((await call(null,'family',access)).cancelled,true);
+    const metrics=(await call(owner,'analytics',{batch_id:cheap.id}))[0];
+    assert.equal(metrics.net_cents,0);assert.equal(metrics.reserved,0);assert.equal(metrics.booked_cents,0);assert.equal(metrics.outstanding_cents,0);
+    assert.equal((await accounting(nextDay,nextDay)).entries.filter(e=>e.source==='Academy').reduce((s,r)=>s+r.amount_cents,0),0);
+  })();
+  await check('full payment confirms the first time, and a superseded unsent payment request is skipped',async()=>{
+    const record=await detail((await write('reserve',{...family,batch_id:first.id,plan:'full',children:children.slice(0,1)})).id);
+    const paid=await update('record',record,steps);
+    const msgs=await messages(paid.id);assert.equal(msgs.find(m=>m.payload.booking_event==='request').status,'skipped');
+    const receipt=msgs.find(m=>m.payload.booking_event==='secured');assert.match(renderAcademyBookingEmail(receipt.payload).text,/full payment of ₱8,000.00/);
+    assert.equal(receipt.payload.balance_cents,0);assert.equal(paid.paid_cents,800000);
+    assert.equal((await h.api('accounting_report',{mode:'all',report_version:2},owner)).entries.filter(e=>e.source==='Academy'&&e.amount_cents===800000).length,3);
+  })();
+  await check('newsletter consent is explicit, matched to verified email and never reapplied after unsubscribing',async()=>{
+    const p={...family,batch_id:second.id,children:children.slice(0,1),email:'unverified@example.test'};
+    const record=await write('reserve',p);assert.equal((await messages(record.id)).length,1);
+    await call(unverified,'claim_newsletter');assert.equal(await scalar('select count(*)::int from tlb.academy_newsletter_preferences'),0);
+    await write('reserve',{...p,newsletter_requested:true});
+    await db.query('update auth.users set email_confirmed_at=now() where id=$1',[unverified]);
+    await call(unverified,'claim_newsletter');assert.equal(await scalar('select academy from tlb.academy_newsletter_preferences where user_id=$1',[unverified]),true);
+    await db.query('update tlb.academy_newsletter_preferences set academy=false where user_id=$1',[unverified]);
+    await call(unverified,'claim_newsletter');assert.equal(await scalar('select academy from tlb.academy_newsletter_preferences where user_id=$1',[unverified]),false);
+    assert.equal(await scalar('select count(*)::int from tlb.orders'),0);
+  })();
+  await check('guest newsletter requires an email-only invitation and explicit click, then joins the existing Academy audience',async()=>{
+    const address='guest-news@example.test';
+    const saved=await write('reserve',{...family,batch_id:first.id,email:address,newsletter_requested:true,children:children.slice(0,1)});
+    const ownerView=await detail(saved.id), access={id:saved.id,token:ownerView.token};
+    const email=(await messages(saved.id))[0];
+    const fragment=new URLSearchParams(new URL(email.payload.url).hash.slice(1));
+    const invitation={...access,newsletter:fragment.get('newsletter')};
+    assert.ok(invitation.newsletter);
+    assert.equal((await call(null,'family',access)).newsletter_available,undefined);
+    assert.equal((await call(null,'family',invitation)).newsletter_available,true);
+    await assert.rejects(call(null,'confirm_newsletter',access),/confirmation/);
+    assert.equal(await scalar('select count(*)::int from tlb.academy_booking_subscribers'),0);
+    await call(null,'confirm_newsletter',invitation);
+    const portal=(action,p)=>h.as(owner,()=>scalar('select public.academy_portal_api($1,$2::jsonb)',[action,JSON.stringify(p)]));
+    const preview=await portal('broadcast_preview',{kind:'marketing',audience:'selected',subject:'Academy newsletter',body:'Example class news.',emails:[address]});
+    assert.equal(preview.matched[0].email,address);assert.equal(preview.recipients,1);assert.deepEqual(preview.excluded,[]);
+    assert.equal((await portal('admin_bootstrap',{})).metrics.newsletter_subscribers,1);
+    const sub=await scalar('select unsubscribe_token from tlb.academy_recipients($1) where email=$2',[{kind:'marketing',audience:'subscribers'},address]);
+    await h.as(null,()=>scalar('select public.academy_unsubscribe($1)',[sub]));
+    assert.equal((await portal('admin_bootstrap',{})).metrics.newsletter_subscribers,0);
+    await assert.rejects(call(null,'confirm_newsletter',invitation),/ended/);
+    assert.equal((await messages(saved.id)).length,1);
+  })();
+
+  let signupBatch, invitation, registrationAccess, submitted;
+  const holdTotals=async id=>(await call(owner,'analytics',{batch_id:id}))[0];
+  await check('owner-issued registration reserves the exact seat count and requires no contact details',async()=>{
+    signupBatch=await batch('Parent registration batch',[d1,d2,d3]);
+    for(const actor of [null,staff,customer])for(const action of ['create_registration','registration_links','revoke_registration'])
+      await assert.rejects(call(actor,action,{batch_id:signupBatch.id,request_id:randomUUID()}),/owner|staff|sign in|access/i);
+    const p={batch_id:signupBatch.id,student_count:2,plan:'deposit',request_id:randomUUID()};
+    for(const count of [0,1.5,101])await assert.rejects(write('create_registration',{...p,student_count:count}),/between 1 and 100/);
+    invitation=await write('create_registration',p);
+    assert.deepEqual(await write('create_registration',p),invitation);
+    registrationAccess={id:invitation.id,token:invitation.token};
+    const links=await call(owner,'registration_links',{batch_id:signupBatch.id});
+    assert.equal(links.length,1);assert.equal(links[0].token,invitation.token);
+    const before=await holdTotals(signupBatch.id);assert.equal(before.reserved,2);assert.equal(before.booked_cents,0);
+    assert.equal(before.net_cents,0);assert.deepEqual(await call(owner,'roster',{batch_id:signupBatch.id}),[]);
+    await assert.rejects(write('reserve',{...family,batch_id:signupBatch.id,children:children.slice(0,1)}),/CAPACITY_CONFIRM\|2\|1\|2/);
+    await assert.rejects(write('create_registration',{...p,request_id:randomUUID(),student_count:1}),/CAPACITY_CONFIRM\|2\|1\|2/);
+    await assert.rejects(call(null,'registration',{id:invitation.id}),/invalid/);
+    await assert.rejects(call(null,'submit_registration',{id:invitation.id,token:'incorrect'}),/invalid/);
+    const form=await call(null,'registration',registrationAccess);
+    assert.deepEqual(form,{state:'open',title:'Parent registration batch',dates:[d1,d2,d3],student_count:2,plan:'deposit',fee_cents:800000,deposit_cents:400000});
+  })();
+  await check('incomplete forms keep the hold and a retry creates only one unpaid group booking',async()=>{
+    const guardians=[{name:' Guardian A ',mobile:' sample phone ',email:'SECONDARY@EXAMPLE.TEST',unknown:'omit'},{name:'Guardian B',viber:'Sample Viber'},{name:'Guardian C'}];
+    const payload={...family,...registrationAccess,plan:'full',batch_id:cheap.id,email:'demo-signup@example.test',guardians};
+    for(const invalid of [{},[null],[{name:'  '}],[{name:'Valid',mobile:42}],[{name:'Valid',email:'broken'}],[{name:'Valid',viber:'x'.repeat(301)}]])
+      await assert.rejects(call(null,'submit_registration',{...payload,guardians:invalid}),/guardian/i);
+    for(const subset of [children.slice(0,1),[...children,...children]])await assert.rejects(call(null,'submit_registration',{...payload,children:subset}),/exactly/);
+    await assert.rejects(call(null,'submit_registration',{...payload,contacts:{},email:''}),/reach the primary contact/);
+    await assert.rejects(call(null,'submit_registration',{...payload,children:[children[0],{name:'Missing',age:8,allergies:''}]}),/allergy/);
+    assert.equal((await holdTotals(signupBatch.id)).reserved,2);
+    submitted=await call(null,'submit_registration',payload);
+    assert.equal(submitted.state,'submitted');
+    assert.deepEqual(await call(null,'submit_registration',{...payload,parent_name:'Changed name'}),submitted);
+    assert.deepEqual(await call(null,'registration',registrationAccess),submitted);
+    const b=await detail(submitted.booking);
+    assert.equal(b.batch_id,signupBatch.id);assert.equal(b.plan,'deposit');assert.equal(b.parent_name,family.parent_name);
+    assert.equal(b.due_now,800000);assert.equal(b.balance_cents,1600000);
+    assert.deepEqual(b.children,children);assert.equal(b.contacts.messenger,'Sample contact');
+    assert.deepEqual(b.guardians,[{name:'Guardian A',mobile:'sample phone',email:'secondary@example.test'},{name:'Guardian B',viber:'Sample Viber'},{name:'Guardian C'}]);
+    const rows=await call(owner,'roster',{batch_id:signupBatch.id});assert.equal(rows.length,1);
+    const totals=await holdTotals(signupBatch.id);assert.equal(totals.reserved,2);assert.equal(totals.booked_cents,1600000);
+    assert.equal(totals.outstanding_cents,1600000);assert.equal(totals.net_cents,0);
+    assert.deepEqual(await call(owner,'registration_links',{batch_id:signupBatch.id}),[]);
+    const guest=await call(null,'family',{id:b.id,token:submitted.token});
+    assert.deepEqual(guest.children,children.map(({name})=>({name})));
+    for(const k of ['contacts','guardians','email','parent_name','payments','proofs'])assert.equal(k in guest,false);
+    assert.deepEqual((await messages(b.id)).map(e=>[e.payload.booking_event,e.to_email]),[['request',payload.email]]);
+    assert.doesNotMatch(JSON.stringify((await messages(b.id))[0].payload),/Guardian [ABC]|secondary@example\.test|sample phone/);
+    await assert.rejects(write('revoke_registration',{id:invitation.id}),/already|has registered/);
+    const paid=await update('record',b,steps);assert.equal(paid.paid_cents,800000);
+    const mail=await messages(b.id);
+    assert.deepEqual(mail.map(e=>e.payload.booking_event).sort(),['request','secured']);
+    assert.ok(mail.every(e=>e.to_email===payload.email));
+  })();
+  await check('withdrawing a link releases seats and an approved over-capacity hold can be redeemed',async()=>{
+    const p={batch_id:signupBatch.id,student_count:1,plan:'full',confirmed_reserved:2};
+    const first=await write('create_registration',p);
+    assert.equal((await holdTotals(signupBatch.id)).reserved,3);
+    await write('revoke_registration',{id:first.id});
+    for(const action of ['registration','submit_registration'])assert.deepEqual(await call(null,action,{...first,...family}),{state:'closed'});
+    assert.equal((await holdTotals(signupBatch.id)).reserved,2);
+    const next=await write('create_registration',p);
+    const result=await call(null,'submit_registration',{...next,...family,children:children.slice(0,1),email:''});
+    assert.equal((await holdTotals(signupBatch.id)).reserved,3);
+    assert.equal((await detail(result.booking)).due_now,800000);
+    assert.deepEqual(await messages(result.booking),[]);
+  })();
+  await check('newsletter requests on parent forms require the confirmation sent to that email',async()=>{
+    const email=await scalar('select email from auth.users where id=$1',[customer]);
+    const invite=await write('create_registration',{batch_id:signupBatch.id,student_count:1,plan:'full',confirmed_reserved:3});
+    const result=await call(null,'submit_registration',{...invite,...family,children:children.slice(0,1),email,newsletter_requested:true});
+    const access={id:result.booking,token:result.token};
+    await call(customer,'claim_newsletter');
+    assert.equal(await scalar('select newsletter_applied_at is null from tlb.academy_bookings where id=$1',[result.booking]),true);
+    const outgoing=await messages(result.booking), link=new URLSearchParams(new URL(outgoing[0].payload.url).hash.slice(1));
+    assert.ok(link.get('newsletter'));
+    await assert.rejects(call(null,'confirm_newsletter',access),/confirmation/);
+    await call(null,'confirm_newsletter',{...access,newsletter:link.get('newsletter')});
+    assert.equal(await scalar('select newsletter_applied_at is not null from tlb.academy_bookings where id=$1',[result.booking]),true);
+    assert.equal(await scalar('select count(*)::int from tlb.orders'),0);
+  })();
+
+  await check('owner-entered guardians are optional contacts and never add students, fees or email recipients',async()=>{
+    const testBatch=await batch('Group contacts sample',[d1]);
+    const input={...family,batch_id:testBatch.id,children:children.slice(0,1),email:''};
+    const single=await write('reserve',input);
+    assert.deepEqual((await detail(single.id)).guardians,[]);
+    const guardians=[{name:'Coach Sample',messenger:'Sample coach'},{name:'Guardian Sample',email:'guardian@example.test'}];
+    const group=await write('reserve',{...input,guardians});
+    const saved=await detail(group.id);assert.deepEqual(saved.guardians,guardians);
+    assert.equal(saved.total_cents,800000);assert.equal(saved.due_now,400000);
+    assert.equal((await holdTotals(testBatch.id)).reserved,2);
+    assert.deepEqual(await messages(group.id),[]);
+    const shared=await call(null,'family',{id:group.id,token:saved.token});
+    assert.doesNotMatch(JSON.stringify(shared),/guardian@example\.test|Coach Sample|Guardian Sample/);
+    assert.equal('guardians' in shared,false);
+    await assert.rejects(call(null,'family',{id:group.id,token:'bad'}),/group link is invalid/);
+  })();
+}

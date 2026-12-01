@@ -1,0 +1,62 @@
+.ab-panel, .ab-metric {
+  min-width: 0;
+  padding: clamp(16px, 2.5vw, 28px);
+  border: 1px solid var(--line, #e3d7c9);
+  border-radius: 16px;
+  background: var(--paper, #fffdf8);
+  overflow-wrap: anywhere;
+}
+.ab-panel h3, .ab-panel h2 { margin: 0 0 8px; }
+.ab-list { display: grid; gap: 14px; }
+.ab-batches { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
+.ab-row, .ab-copy { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ab-copy input { flex: 1; min-width: 0; }
+.ab-copy .ap-button { flex: none; }
+.ab-fields, .ab-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr)); gap: 12px; }
+.ab-metrics { margin: 20px 0; }
+.ab-metric { padding: 16px; }
+.ab-metric span, .ab-metric strong { display: block; }
+.ab-metric span { color: var(--muted, #695b50); font-size: .85rem; }
+.ab-metric strong { margin-top: 6px; font-size: 1.3rem; font-variant-numeric: tabular-nums; }
+.ab-form fieldset { min-width: 0; border: 1px solid var(--line, #e3d7c9); border-radius: 12px; padding: 15px; margin: 0 0 10px; }
+.ab-form fieldset legend { padding: 0 6px; font-weight: 650; }
+.ab-form fieldset label { margin: 5px 0; }
+.ab-add-guardian { gap: 8px; }
+.ab-add-guardian span { font-size: 1.25em; line-height: 1; }
+.ab-guardians [data-guardian] { background: var(--paper, #fffdf8); margin: 0 0 12px; }
+.ab-guardians summary { width: fit-content; padding: 10px 0; min-height: 44px; cursor: pointer; color: var(--brown); }
+.ab-guardians [data-remove-guardian] { margin-top: 8px; min-height: 44px; }
+.ab-booking-contacts { border-top: 1px solid var(--line, #e3d7c9); margin-top: 16px; }
+.ab-booking-contacts h4 { margin: 14px 0 4px; }
+.ab-booking-contacts p, .ab-booking-contacts ul { margin: 0; }
+.ab-booking-contacts li + li { margin-top: 8px; }
+.ab-pending { margin: 18px 0 26px; }
+.ab-pending p, .ab-pending .ap-actions { margin: 4px 0 0; }
+.ab-link-label { display: grid; gap: 7px; font-weight: 600; }
+.ab-link-label input { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+.ab-family .ab-form fieldset { margin: 10px 0 0; }
+.ab-form [data-feedback]:not([hidden]) { color: var(--red, #89392f); }
+.ab-panel .ap-actions { margin-top: 14px; }
+.ab-filter { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+.ab-proof + .ab-proof { margin-top: 14px; border-top: 1px solid var(--line); }
+.ab-receipt { display: block; max-width: 100%; max-height: 65vh; object-fit: contain; }
+.ab-family { min-height: 100vh; margin: 0; background: #faf6ef; color: #382b25; }
+.ab-family-shell { max-width: 660px; padding: 16px clamp(16px, 4vw, 36px) 44px; margin: auto; }
+.ab-family-brand img { object-fit: contain; }
+.ab-family-heading { margin: 10px 0 24px; }
+.ab-family h1 { font: normal clamp(2rem, 6vw, 3rem)/1.12 Georgia, serif; margin: 8px 0; }
+.ab-family .ab-panel { margin: 16px 0; }
+.ab-family h2 { font-size: 1.3rem; }
+.ab-students { list-style: none; margin: 0; padding: 0; }
+.ab-students li, .ab-amounts > div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; }
+.ab-amounts { margin: 14px 0 0; padding-top: 10px; border-top: 1px solid var(--line, #e3d7c9); }
+.ab-amounts dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ab-amounts > div:last-child { font-weight: 650; }
+.ab-family .ap-form { margin-top: 18px; }
+.ab-family input { max-width: 100%; min-width: 0; }
+@media (max-width: 600px) {
+  .ab-row { align-items: flex-start; flex-direction: column; }
+  .ab-filter { display: grid; }
+  .ab-fields { grid-template-columns: 1fr; }
+  .ab-form input, .ab-form select, .ab-family input { font-size: 16px; }
+}

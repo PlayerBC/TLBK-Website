@@ -1,5 +1,6 @@
 import {renderOperationEmail} from './operation-email.ts';
 import {renderAcademyEmail} from './academy-email.ts';
+import {renderAcademyBookingEmail} from '../../../assets/ordering/academy-booking-email.js';
 import {renderRecipeAccessEmail} from './recipe-access-email.ts';
 import {renderNewsletterCampaign} from '../../../assets/ordering/newsletter-templates.js';
 import { HttpError } from "./server.ts";
@@ -9,6 +10,7 @@ import { renderBrandedEmail } from "./emails-branded.ts";
 import { renderVoucherEmail } from '../../../assets/ordering/voucher-email.js';
 
 export function renderEmail(payload: any): {html: string; text: string} {
+  if (payload?.event_type === 'academy_booking') return renderAcademyBookingEmail(payload);
   if (['academy_notification','academy_broadcast','academy_invitation'].includes(payload?.event_type)) return renderAcademyEmail(payload);
   if (payload?.event_type === 'recipe_access_invitation') return renderRecipeAccessEmail(payload);
   if (payload?.event_type === 'operational_alert') return renderOperationEmail(payload);

@@ -104,7 +104,9 @@ export default async function({db,check}){
   await deny('get',{id:comp.id,version_id:next.version_id,root_id:parent.id,root_version:parent.version_id},angie,'recipe_denied');
   await api('set_status',{id:parent.id,revision:parent.revision,status:'hidden'});await deny('get',{id:comp.id,version_id:comp.version_id,root_id:parent.id,root_version:parent.version_id},angie,'recipe_denied');
   await save(angie,{scope_ids:[vanilla.id,matcha.id]});
-  const old=vanilla.version_id,newer=await api('save',{id:vanilla.id,revision:vanilla.revision,document:vanilla.document,status:'final'});Object.assign(vanilla,newer);
+  const old=vanilla.version_id;
+  const newer=await api('save',{id:vanilla.id,revision:vanilla.revision,document:{...vanilla.document,name:'Updated vanilla recipe'},status:'final'});
+  assert.notEqual(newer.version_id,old,'Kitchen history checks need two distinct published versions');Object.assign(vanilla,newer);
   await deny('get',{id:vanilla.id,version_id:old},angie,'recipe_denied');assert.equal((await api('get',{id:vanilla.id},angie)).version_id,newer.version_id);
  })();
  await check('media authorization permits only scoped images while raw Storage signing and all documents stay denied',async()=>{
